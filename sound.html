@@ -1,0 +1,149 @@
+<!doctype html><html lang="ja"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="connect-src blob:; media-src blob:; worker-src blob:; script-src 'unsafe-inline' blob:"><title>声の聞き比べ｜試作 0.19</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:22px 5% 50px;max-width:840px;background:#faf9f5;color:#152239;font:16px/1.7 system-ui}header,label,footer,.bar{display:flex;justify-content:space-between;align-items:center;gap:8px}header{border-bottom:1px solid #ccd0da;padding-bottom:18px;font-size:14px;font-weight:bold}i{display:inline-block;background:#2246eb;border-radius:50% 50% 50% 0;width:19px;height:19px;box-shadow:12px 3px #ff6535;margin-right:18px}b,summary{color:#2243cc}h1{font:600 clamp(29px,5vw,47px) serif;margin:28px 0 12px}p,small{font-size:14px}button,select{font:inherit;padding:9px 14px;border-radius:16px;background:white;border:1px solid #c3cbd8;color:inherit;cursor:pointer}button{font-weight:bold}button:disabled{opacity:.45;cursor:default}#box{background:#142958;color:white;border-radius:20px;padding:20px;margin:16px 0}#box button{color:#132348;border-radius:30px;flex:1}#stop{background:#ffd7bc}#meter{height:14px;margin:16px 0;border-radius:6px;background:#3b5180;overflow:hidden}#level{height:100%;background:#76e2bf;width:0}input{width:22px;height:22px;flex:none}label{margin:10px 0}article,details{background:#eaf0f8;border-radius:16px;padding:14px 18px;margin:12px 0}summary{cursor:pointer;font-weight:bold}audio{width:100%;display:block;margin:6px 0 12px}#time{font-variant-numeric:tabular-nums}h2{font-size:21px}#modes{display:flex;gap:6px;flex-wrap:wrap}#modes button{font-size:15px}button[aria-pressed=true]{background:#2044dc;color:white}#agree{justify-content:flex-start;font-size:14px}footer{margin-top:22px}#notice{overflow-wrap:anywhere}
+</style>
+<header><span><i></i>AIと相互理解の研究</span><b>試作 0.19</b></header>
+<h1>声の<b>こもり</b>を聞き比べる。</h1>
+<p>スマホの位置を固定して、①と②で同じ文を読みます。両方とも標準形式と非圧縮WAVを同時に録ります。</p>
+<div id=modes><button id=normal aria-pressed=true>① 標準設定</button><button id=off aria-pressed=false>② 音声処理オフを希望</button></div>
+<details><summary>処理を個別に調整する</summary><div id=opts></div><small>標準設定では端末に任せます。変更時は48 kHzを希望します。実際の設定は録音後に確認できます。</small></details>
+<label id=agree><input type=checkbox id=ok>一人で、自分の声だけを試します。音声はページ内だけで扱い、外部に送りません。</label>
+<div id=box><div class=bar><span id=notice role=status>確認欄にチェックしてください</span><span id=time>0.0秒</span></div>
+<div id=meter><div id=level></div></div>
+<small id=db>入力レベル　—</small>
+<p style="font-size:18px">「昼休みの図書室で、静かに相談するなら、少し話してもいいと思う。」</p>
+<div class=bar><button id=start disabled>録音開始</button><button id=stop disabled>停止</button></div></div>
+<p>聞き比べ用に1回最長20秒。停止後に再生してください。画面を離れると録音を中断します。</p>
+<footer><h2>聞き比べ</h2><button id=clear>全消去</button></footer>
+<p id=empty>ここに最新の4回分が並びます。ページを閉じると消えます。</p><div id=list></div>
+<p>同じ回でWAVだけが明瞭なら録音形式、②で両方が明瞭なら入力処理が影響した可能性があります。両方こもる場合は、停止後にBluetoothの接続先や再生音量も確認してください。</p>
+<script>
+const $=id=>document.getElementById(id),notify=t=>$('notice').textContent=t
+const labels={noiseSuppression:'雑音抑制',echoCancellation:'エコー除去',autoGainControl:'自動音量調整'},keys=Object.keys(labels)
+let active=null,seq=0,mode='normal'
+for(const k of keys){
+ let l=document.createElement('label');l.textContent=labels[k]
+ let s=document.createElement('select');s.id=k
+ for(const v of ['自動','オフ','オン'])s.add(new Option(v,v))
+ s.onchange=()=>configure('custom');l.append(s);$('opts').append(l)
+}
+function configure(m){
+ mode=m
+ for(const k of keys)if(m!=='custom')$(k).value=m==='off'?'オフ':'自動'
+ for(const k of ['normal','off'])$(k).setAttribute('aria-pressed',String(k===m))
+}
+$('normal').onclick=()=>configure('normal');$('off').onclick=()=>configure('off')
+function ui(){
+ for(const id of [...keys,'normal','off'])$(id).disabled=!!active
+ $('start').disabled=!!active||!$('ok').checked
+ $('stop').disabled=!active?.running
+ for(const a of document.querySelectorAll('audio'))a.controls=!active
+}
+function wav(chunks,n,hz){
+ const a=new ArrayBuffer(44+n*2),v=new DataView(a)
+ function str(i,t){for(const c of t)v.setUint8(i++,c.charCodeAt(0))}
+ str(0,'RIFF');str(8,'WAVEfmt ');str(36,'data')
+ for(const [i,x] of [[4,36+n*2],[16,16],[24,hz],[28,hz*2],[40,n*2]])v.setUint32(i,x,true)
+ for(const [i,x] of [[20,1],[22,1],[32,2],[34,16]])v.setUint16(i,x,true)
+ let i=44
+ for(const chunk of chunks)for(const x of chunk){v.setInt16(i,Math.round(Math.max(-1,Math.min(1,x))*(x<0?32768:32767)),true);i+=2}
+ return new Blob([a],{type:'audio/wav'})
+}
+function dispose(r){
+ clearInterval(r.clock);clearTimeout(r.deadline);clearTimeout(r.wait)
+ if(r.node){r.node.port.onmessage=null;r.node.disconnect()}
+ if(r.rec?.state==='recording')try{r.rec.stop()}catch{}
+ r.stream?.getTracks().forEach(t=>t.stop())
+ r.ctx?.close().catch(()=>{})
+ if(r.url)URL.revokeObjectURL(r.url)
+}
+function exit(r,t){if(active!==r)return;active=null;dispose(r);$('level').style.width='0';notify(t);ui()}
+function remove(el){for(const a of el.querySelectorAll('audio')){a.pause();URL.revokeObjectURL(a.src);a.removeAttribute('src');a.load()}el.remove()}
+function clear(){
+ if(active)exit(active,'中断')
+ for(const el of document.querySelectorAll('article'))remove(el)
+ $('empty').hidden=false;$('db').textContent='入力レベル　—';$('time').textContent='0.0秒';seq=0
+ notify($('ok').checked?'録音できます':'確認欄にチェックしてください');ui()
+}
+$('clear').onclick=clear;$('ok').onchange=clear
+function show(r){
+ const el=document.createElement('article')
+ function line(tag,t){let x=document.createElement(tag);x.textContent=t;el.append(x)}
+ line('b',++seq+' 回目　／　'+r.title)
+ line('p','実際の入力　'+r.info)
+ function player(label,blob){
+ line('strong',label);let a=document.createElement('audio');a.controls=true;a.src=URL.createObjectURL(blob)
+ a.onplay=()=>{for(const other of document.querySelectorAll('audio'))if(other!==a)other.pause()}
+ a.onerror=()=>line('p','この形式を再生できません。')
+ el.append(a)
+ }
+ if(r.data.length&&!r.bad)player('A　標準形式（'+(r.data[0].type||r.rec.mimeType).split(';')[0]+'）',new Blob(r.data,{type:r.rec.mimeType||r.data[0].type}))
+ else line('p','標準形式は取得できませんでした。')
+ if(r.n)player('B　非圧縮 WAV ／ '+r.hz+' Hz・モノラル',wav(r.parts,r.n,r.hz))
+ else line('p','WAVを取得できませんでした。')
+ $('list').prepend(el);$('empty').hidden=true
+ if($('list').children.length>4)remove($('list').lastChild)
+}
+function finish(r){
+ if(!r||active!==r||!r.running)return
+ r.running=false;clearInterval(r.clock);clearTimeout(r.deadline);ui();notify('録音を終了中…')
+ const done=()=>{if(active!==r)return;show(r);exit(r,'停止しました。下で再生できます')}
+ r.wait=setTimeout(done,1800)
+ if(r.rec?.state==='recording'){r.rec.onstop=done;try{r.rec.stop()}catch{done()}}else done()
+ r.stream.getTracks().forEach(t=>t.stop())
+}
+$('stop').onclick=()=>finish(active)
+const processor=`class Capture extends AudioWorkletProcessor{
+ process(inputs){const x=inputs[0][0];if(x)this.port.postMessage(x);return true}
+}registerProcessor('capture',Capture)`
+$('start').onclick=async()=>{
+ if(active||!$('ok').checked)return
+ for(const a of document.querySelectorAll('audio'))a.pause()
+ let r=active={parts:[],data:[],n:0,peak:0,title:mode==='custom'?keys.map(k=>labels[k]+$(k).value).join('・'):$(mode).textContent}
+ ui();notify('マイクの準備中…')
+ try{
+ const opts={sampleRate:{ideal:48000}}
+ for(const k of keys)if($(k).value!=='自動')opts[k]={ideal:$(k).value==='オン'}
+ const ctx=r.ctx=new AudioContext()
+ ctx.resume().catch(()=>{})
+ const stream=await navigator.mediaDevices.getUserMedia({audio:mode==='normal'?true:opts})
+ if(active!==r){stream.getTracks().forEach(t=>t.stop());return}
+ r.stream=stream
+ if(document.hidden)return exit(r,'画面移動で中断')
+ const tr=stream.getAudioTracks()[0],st=tr.getSettings?.()||{}
+ r.info=(st.sampleRate?st.sampleRate+' Hz':'周波数不明')+' ／ '+keys.map(k=>labels[k]+' '+(typeof st[k]==='boolean'?st[k]?'オン':'オフ':'不明')).join('・')
+ r.url=URL.createObjectURL(new Blob([processor],{type:'text/javascript'}))
+ await ctx.audioWorklet.addModule(r.url)
+ if(active!==r)return
+ if(ctx.state!=='running')await Promise.race([ctx.resume(),new Promise((_,fail)=>setTimeout(fail,3000))])
+ if(active!==r)return
+ r.hz=ctx.sampleRate
+ const src=ctx.createMediaStreamSource(stream),node=r.node=new AudioWorkletNode(ctx,'capture',{channelCount:1,channelCountMode:'explicit'})
+ node.port.onmessage=({data:x})=>{
+ if(!r.running||active!==r)return
+ r.parts.push(x);r.n+=x.length
+ for(const y of x)r.peak=Math.max(r.peak,Math.abs(y))
+ if(r.n>=20*r.hz)finish(r)
+ }
+ node.onprocessorerror=()=>exit(r,'音声処理エラー。再度お試しください')
+ src.connect(node);node.connect(ctx.destination)
+ try{
+ const rec=r.rec=new MediaRecorder(stream)
+ rec.ondataavailable=e=>{if(e.data.size)r.data.push(e.data)}
+ rec.onerror=()=>r.bad=true;rec.start()
+ }catch{r.bad=true}
+ r.running=true;ui();notify('● 録音中');const t=performance.now()
+ tr.onended=()=>finish(r)
+ r.clock=setInterval(()=>{
+ let db=20*Math.log10(r.peak||1e-6)
+ $('time').textContent=((performance.now()-t)/1000).toFixed(1)+'秒'
+ $('level').style.width=Math.max(0,Math.min(100,(db+60)*100/60))+'%'
+ $('db').textContent=!r.peak?'入力待ち':Math.round(db)+' dBFS　'+(db>-1?'音割れに注意':db< -42?'小さめ':'ピーク音量')
+ r.peak=0
+ },100)
+ r.deadline=setTimeout(()=>finish(r),20000)
+ }catch(e){exit(r,e?.name==='NotAllowedError'?'マイクの許可を確認してください':'録音できません。Safariで直接開いてください（'+(e?.name||'音声処理')+'）')}
+}
+document.onvisibilitychange=()=>{if(document.hidden&&active)exit(active,'画面移動で中断しました')}
+window.onpagehide=clear
+</script></html>
