@@ -1,0 +1,101 @@
+<!doctype html><html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>自由会話｜集音テスト</title>
+<style>
+body{background:#faf9f5;color:#132139;font:16px/1.75 system-ui;margin:24px auto;padding:0 5%;max-width:540px}
+header{border-bottom:1px solid #ccd2db;padding-bottom:14px;font-weight:bold}
+b{color:#2545cf}h1{font:600 30px serif}p{font-size:14px}
+section{background:#173bb1;color:white;padding:20px;border-radius:18px;margin:18px 0}
+button{font:inherit;font-weight:bold;border:1px solid #bfcad9;border-radius:30px;background:white;color:#152134;padding:10px 16px;margin:6px 0}
+button:disabled{opacity:.5}#status{font-weight:bold}#words,#draft{white-space:pre-wrap;overflow-wrap:anywhere}#draft{color:#56627a}
+#words{max-height:38vh;overflow:auto}input{width:18px;height:18px}
+</style>
+<header><b>●</b> 🟠　AIと相互理解の研究</header>
+<p>試作 0.16　／　<span id="link">単体テスト</span></p>
+<h1>自由に話してみる。</h1>
+<p>議題の設定は不要です。画面を開いたまま使ってください。音声はブラウザの認識サービスに送られる場合があります。このページは録音ファイルを作らず、連携時は確定文を元のタブ経由でGoogleに送信し、ルーム全員と共有します。</p>
+<label><input id="ok" type="checkbox"> 一人で架空の会話だけを試します</label>
+<section>
+<div id="status" role="status">待機中</div>
+<button id="probe" disabled>① マイク確認</button>
+<button id="start" disabled>② 認識開始</button>
+<button id="halt" disabled>停止</button>
+<div id="info"></div></section>
+<b>文字起こし　／　日本語</b>
+<div id="words"></div><div id="draft"></div>
+<button id="clear">停止してこの画面を消去</button>
+<script>
+const $=id=>document.getElementById(id),say=t=>$("status").textContent=t
+const Speech=window.SpeechRecognition||window.webkitSpeechRecognition
+const valid=()=>window.top===window&&isSecureContext&&!document.hidden&&$("ok").checked
+const nonce=location.hash.slice(1),parentTab=window.opener
+let dest=""
+if(parentTab&&/^[a-f0-9-]{36}$/.test(nonce)){
+ $("link").textContent="接続待ち・未送信"
+ window.addEventListener("message",e=>{
+ if(e.source!==parentTab||!/^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(e.origin)||e.data?.nonce!==nonce)return
+ if(e.data.stop){dest="";erase();$("link").textContent="連携終了";return}
+ if(e.data.ok){dest=e.origin;$("link").textContent="元タブへ自動転送・PCで反映を確認"}
+ })
+ parentTab.postMessage({nonce,hello:true},"*")
+}
+let busy=false,r=null,n=0,token=0,timer,count=0
+function ui(){
+ $("probe").disabled=busy||!valid()||!navigator.mediaDevices?.getUserMedia
+ $("start").disabled=busy||!valid()||!Speech
+ $("halt").disabled=!busy
+ $("info").textContent=(window.top===window?"独立画面":"Safariで直接開いてください")+" ／ "+(Speech?"認識機能あり":"認識機能なし")+" ／ 確定 "+count+" 件"
+}
+function stop(msg){
+ token++;busy=false;clearTimeout(timer);const old=r;r=null
+ try{old?.abort()}catch{}
+ $("draft").textContent="";say(msg);ui()
+}
+$("ok").onchange=()=>stop("待機中")
+$("probe").onclick=async()=>{
+ if(!valid()||busy)return
+ busy=true;ui();say("許可を確認中");const k=++token
+ try{
+ const s=await navigator.mediaDevices.getUserMedia({audio:true,video:false})
+ const live=s.getAudioTracks().some(t=>t.readyState==="live")
+ s.getTracks().forEach(t=>t.stop())
+ if(token===k)stop(live?"マイク取得成功・解放済み":"入力なし")
+ }catch(e){if(token===k)stop("マイク取得失敗　"+e.name)}
+}
+function listen(){
+ if(!valid()||!busy)return stop("停止中")
+ try{
+ const a=r=new Speech()
+ a.lang="ja-JP";a.continuous=true;a.interimResults=true
+ let used=0
+ say("認識の許可を確認中")
+ timer=setTimeout(()=>stop("応答なし。もう一度開始してください"),20000)
+ a.onstart=()=>{if(r===a){clearTimeout(timer);say("● 認識中")}}
+ a.onresult=e=>{
+ if(a!==r||!valid())return
+ let draft=""
+ for(let i=used;i<e.results.length;i++){
+ const x=e.results[i],t=x[0].transcript.trim()
+ if(!x.isFinal){draft+=t;continue}
+ used=i+1
+ if(t){if(dest)parentTab.postMessage({nonce,line:t},dest);const w=$("words");w.textContent+=t+"\n";w.scrollTop=w.scrollHeight;count++;n=0;ui()}
+ }
+ $("draft").textContent=draft
+ }
+ a.onerror=e=>{if(r===a&&e.error!=="no-speech")stop("認識停止　"+e.error)}
+ a.onend=()=>{
+ if(a!==r)return
+ r=null;clearTimeout(timer)
+ if(++n>2)return stop("再開できません。認識開始を押してください")
+ say("再開中…");timer=setTimeout(listen,600)
+ }
+ a.start()
+ }catch(e){stop("開始失敗　"+e.name)}
+}
+$("start").onclick=()=>{if(valid()&&!busy){busy=true;n=0;ui();listen()}}
+$("halt").onclick=()=>stop("停止中")
+function erase(){count=0;$("words").textContent="";stop("消去しました")}
+$("clear").onclick=erase
+document.onvisibilitychange=()=>document.hidden?stop("画面移動で停止"):ui()
+window.onpagehide=erase;window.onpageshow=ui;ui()
+</script></html>
