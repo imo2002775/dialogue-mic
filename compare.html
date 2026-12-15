@@ -1,0 +1,158 @@
+<!doctype html><html lang=ja><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声の比較室｜AIと相互理解の研究</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:20px 5% 60px;max-width:1020px;background:#faf9f5;color:#15223a;font:16px/1.7 system-ui}header,footer{display:flex;align-items:center;justify-content:space-between;font-size:13px}header,section{border-bottom:1px solid #ccd0d6;padding:14px 0 22px}i{display:inline-block;width:19px;height:19px;border-radius:50% 50% 50% 0;background:#2445fd;box-shadow:12px 4px #ff6337;margin-right:20px}h1{font:600 clamp(26px,5vw,48px) serif;margin-bottom:0}b,em{color:#2047da;font-style:normal}h2{font-size:19px}textarea,button,select{font:inherit;color:inherit;padding:10px 14px;border:1px solid #ccd0d6;border-radius:12px;background:white;max-width:100%}textarea{width:100%;font-size:19px}button{cursor:pointer;font-weight:bold;margin:4px 0}button:disabled{opacity:.45;cursor:default}#rec,#run{background:#193abb;color:white;border:none}small,p,summary{font-size:14px}summary{cursor:pointer}article{padding:16px;background:#edf0f7;border-radius:14px;overflow-wrap:anywhere}strong{display:block;font-size:22px}#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:10px;margin:14px 0}audio{max-width:100%;display:block;margin:10px 0}mark{background:#ffd9bb}input{max-width:100%}input[type=checkbox]{width:18px;height:18px;vertical-align:middle}#msg{color:#2047da;font-weight:bold}footer{margin-top:18px}
+</style>
+<header><span><i></i>AIと相互理解の研究</span><b>試作 0.18</b></header>
+<h1>声は、どこまで<em>届く</em>？</h1>
+<p>日本語の文字起こし比較　／　一人での動作確認専用</p>
+<section><h2><b>01　</b>読み上げる文を決める</h2>
+<select id=cond aria-label=条件><option>ゆっくり・近く</option><option>自然な速さ・近く</option><option>方言・近く</option><option>自然な速さ・遠く</option></select>
+<textarea id=ref aria-label=正解文 maxlength=300 rows=3>昼休みの図書室で、小さな声で相談するのはいいと思う。でも、会話を全部認めたいわけじゃない。</textarea>
+<small>自由に変更できます。実際に話したとおりに正解文を直してください。</small></section>
+<section><h2><b>02　</b>同じ録音で試す</h2>
+<label><input type=checkbox id=ok>周囲に人がいない場所で、自分の架空の発言だけを使います</label>
+<p>録音はこのページのメモリ内で扱います。Whisperは端末内で処理します。個人情報は話さないでください。</p>
+<button id=rec>録音を開始</button> <button id=stop disabled>停止</button>　<small>比較用に最長20秒</small>
+<details><summary>自分の音声ファイルを使う</summary><input type=file accept="audio/*" id=file><p>20秒以内・5 MB以下。形式によっては読み込めません。</p></details>
+<audio controls id=play hidden style="display:none"></audio>
+<p id=msg role=status>確認欄にチェックを入れてください。</p>
+<select id=mode aria-label=モデル><option value=both>Tiny → Base の順に比較</option><option value=tiny>Tiny のみ</option><option value=base>Base のみ</option></select>
+<button id=run>Whisperで比較</button> <button id=cancel disabled>処理を中止</button>
+<p>初回は外部からモデルと処理用ファイルを取得します（合計約150 MB、Wi-Fi推奨）。画面を開いたままお待ちください。</p></section>
+<section><h2><b>03　</b>ブラウザ認識を追加する（任意）</h2>
+<p>ブラウザの認識サービスに声が送られる場合があります。同じ文をもう一度読みます。別の発声なので参考値です。</p>
+<button id=web>別の発声で認識開始</button> <button id=end disabled>認識を終了</button>
+<p id=statusWeb role=status></p></section>
+<section><h2><b>04　</b>聞き間違いを見比べる</h2>
+<div id=grid aria-live=polite></div>
+<small>文字誤り率（CER）は低いほど一致。全半角を正規化し、句読点・空白を除いて編集距離を正解文字数で割ります。漢字とかなの違いも数えます。挿入が多い場合は100%を超えます。</small>
+<details><summary>処理速度と負荷の見方</summary><p>Whisperの処理時間はモデル準備を除きます。実時間比は処理秒数÷録音秒数。1以下なら録音の長さ以内に処理できました。負荷の目安として処理中の画面タイマーの最大遅れを表示します。CPU・メモリ使用率は測定しません。ブラウザの所要時間は発声を含みます。</p></details></section>
+<footer><button id=save>結果を保存（音声なし）</button><button id=reset>全消去</button></footer>
+<script>
+const $=x=>document.getElementById(x),msg=t=>$('msg').textContent=t,now=()=>performance.now(),sec=t=>((now()-t)/1000).toFixed(2)
+const Speech=window.SpeechRecognition||window.webkitSpeechRecognition
+let busy='',audio,url,rec,stream,worker,sr,timer,tick,results={},epoch=0
+const names={tiny:'Whisper Tiny',base:'Whisper Base',web:'ブラウザ（別発声）'}
+function ui(){
+ for(const id of ['rec','file','web','run','mode','cond','ref','save'])$(id).disabled=!!busy
+ for(const id of ['rec','file','web','run'])$(id).disabled||=!$('ok').checked
+ $('run').disabled||=!audio;$('web').disabled||=!Speech;$('rec').disabled||=!window.MediaRecorder||!navigator.mediaDevices
+ $('stop').disabled=busy!='record';$('end').disabled=busy!='web';$('cancel').disabled=busy!='model'
+ $('save').disabled||=!Object.keys(results).length
+}
+function state(x=''){busy=x;ui()}
+const norm=s=>Array.from(s.normalize('NFKC').replace(/[\s\p{P}]/gu,''))
+function score(s){
+ let a=norm($('ref').value),b=norm(s),d=b.map((_,i)=>i+1);d.unshift(0)
+ if(!a.length)return '正解文を入力'
+ a.forEach((c,i)=>{let p=d;d=[i+1];b.forEach((v,j)=>d.push(Math.min(p[j]+(c!==v),p[j+1]+1,d[j]+1)))})
+ return (100*d[b.length]/a.length).toFixed(1)+'%　'+d[b.length]+' / '+a.length+'字'
+}
+function draw(){
+ $('grid').replaceChildren()
+ for(const k in names){
+ let el=document.createElement('article'),r=results[k]
+ for(let [tag,t] of [['b',names[k]],['strong',r?.text!=null?score(r.text):'—'],['p',r?.text||r?.error||(r?'認識文字なし':'未測定')],['small',r?.info||'']]){
+ let n=document.createElement(tag);n.textContent=t;el.append(n)}
+ $('grid').append(el)}
+ ui()
+}
+$('ref').oninput=draw
+function release(){stream?.getTracks().forEach(t=>t.stop());stream=null;clearInterval(tick);clearTimeout(timer)}
+function clearAudio(){audio=null;if(url)URL.revokeObjectURL(url);url=null;$('play').removeAttribute('src');$('play').style.display='none'}
+function reset(){
+ epoch++;release();worker?.terminate();sr?.abort();clearAudio();results={};$('file').value='';$('statusWeb').textContent='';state();draw();msg($('ok').checked?'録音できます。':'確認欄にチェックを入れてください。')
+}
+$('ok').onchange=reset;$('reset').onclick=()=>{$('ok').checked=false;$('ref').value='';reset()}
+$('cond').onchange=reset
+async function decode(blob,e){
+ state('decode')
+ try{
+ if(blob.size>5000000)throw Error()
+ let ctx=new OfflineAudioContext(1,16000,16000)
+ let buf=await ctx.decodeAudioData(await blob.arrayBuffer())
+ if(e!==epoch)return
+ if(buf.duration>20.6||buf.duration<0.4)throw Error()
+ clearAudio();results={};audio=new Float32Array(buf.length)
+ for(let c=0;c<buf.numberOfChannels;c++){let ch=buf.getChannelData(c);for(let i=0;i<ch.length;i++)audio[i]+=ch[i]/buf.numberOfChannels}
+ $('play').src=url=URL.createObjectURL(blob);$('play').style.display='block'
+ msg(buf.duration.toFixed(1)+'秒の音声を準備しました。再生して確認できます。')
+ }catch{if(e===epoch)msg('音声を読み込めません。短い録音で再試行してください。')}
+ finally{if(e===epoch){state();draw()}}
+}
+$('file').onchange=()=>{let f=$('file').files[0];if(f)decode(f,epoch);$('file').value=''}
+$('rec').onclick=async()=>{
+ let e=epoch;state('wait');$('play').pause();msg('マイクの許可を確認中')
+ try{
+ let s=await navigator.mediaDevices.getUserMedia({audio:true})
+ if(e!==epoch||document.hidden){s.getTracks().forEach(t=>t.stop());if(e===epoch)reset();return}
+ stream=s;const r=rec=new MediaRecorder(s),data=[]
+ r.ondataavailable=x=>data.push(x.data)
+ r.onstop=()=>{if(e===epoch){release();decode(new Blob(data,{type:r.mimeType}),e)}}
+ r.onerror=()=>{if(e===epoch){reset();msg('録音に失敗しました。')}}
+ r.start();state('record');let t=now();msg('● 録音中');tick=setInterval(()=>msg('● 録音中　'+sec(t)+'秒'),200);timer=setTimeout(finish,20000)
+ }catch{release();state();msg('マイクを開始できません。許可を確認してください。')}
+}
+function finish(){if(busy==='record'&&rec.state==='recording'){rec.stop();release();state('decode')}}
+$('stop').onclick=finish
+function engine(){
+ onmessage=async({data:{k,samples}})=>{
+ try{
+ const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js')
+ env.allowLocalModels=false;env.backends.onnx.wasm.numThreads=1
+ const asr=await pipeline('automatic-speech-recognition','Xenova/whisper-'+k,{device:'wasm',dtype:'q8',progress_callback:p=>{if(p.status==='progress')postMessage({loading:p.file.split('/').pop()+' '+Math.round(p.progress||0)+'%'})}})
+ postMessage({ready:true})
+ const t=performance.now(),out=await asr(samples,{language:'ja',task:'transcribe'})
+ postMessage({text:out.text,ms:performance.now()-t})
+ }catch(e){postMessage({error:String(e.message).slice(0,160)})}
+ }
+}
+function measure(k,e){return new Promise(resolve=>{
+ const src=URL.createObjectURL(new Blob(['('+engine.toString()+')()'],{type:'text/javascript'}))
+ let w=worker=new Worker(src,{type:'module'});URL.revokeObjectURL(src)
+ let start=now(),last=now(),lag=0,prep
+ const name=names[k]
+ msg(name+' を準備中…')
+ tick=setInterval(()=>{let t=now();lag=Math.max(lag,t-last-100);last=t},100)
+ function done(r){w.terminate();if(epoch!==e)return;release();results[k]=r;draw();resolve()}
+ timer=setTimeout(()=>done({error:'時間切れ。通信と空きメモリを確認してください。'}),300000)
+ w.onerror=()=>done({error:'処理を開始できませんでした。'})
+ w.onmessage=({data:d})=>{
+ if(e!==epoch)return
+ if(d.loading)return msg(name+' 読込中　'+d.loading)
+ if(d.ready){prep=sec(start);msg(name+' 文字起こし中…');return}
+ if(d.error)return done({error:'読込・処理失敗　'+d.error})
+ done({text:d.text.trim(),info:'準備 '+prep+'秒 ／ 処理 '+(d.ms/1000).toFixed(2)+'秒 ／ 実時間比 '+(d.ms*16/audio.length).toFixed(2)+' ／ 最大遅れ '+Math.round(lag)+'ms'})
+ }
+ w.postMessage({k,samples:audio})
+})}
+$('run').onclick=async()=>{
+ let e=epoch;state('model');$('play').pause()
+ try{for(let k of $('mode').value==='both'?['tiny','base']:[$('mode').value]){
+ delete results[k];draw();await measure(k,e);if(e!==epoch)return}
+ msg('処理終了。下の比較結果をご覧ください。')}
+ catch{msg('このブラウザでは実行できません。PCでお試しください。')}
+ finally{if(e===epoch)state()}
+}
+$('cancel').onclick=()=>{epoch++;worker?.terminate();release();state();msg('中止しました。')}
+$('web').onclick=()=>{
+ $('play').pause();let s=sr=new Speech(),t=now(),text='',error='',e=epoch
+ state('web');s.lang='ja-JP';s.continuous=true;delete results.web;draw()
+ const note=v=>$('statusWeb').textContent=v
+ note('開始を待っています')
+ s.onstart=()=>{if(epoch===e)note('● 同じ文を話して、認識を終了してください。')}
+ s.onresult=x=>{text=Array.from(x.results).filter(r=>r.isFinal).map(r=>r[0].transcript).join('')}
+ s.onerror=x=>error=x.error
+ function end(){if(e!==epoch||sr!==s)return;sr=null;release();results.web=error?{error}:{text,info:'発声込み '+sec(t)+'秒'};note('終了');state();draw()}
+ s.onend=end
+ try{s.start();timer=setTimeout(()=>{s.abort();error='時間切れ';end()},30000)}catch{error='開始できません';end()}
+}
+$('end').onclick=()=>sr?.stop()
+$('save').onclick=()=>{
+ let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([['試作0.18',new Date().toISOString(),$('cond').value,$('ref').value,(audio?.length||0)/16000+'秒',$('grid').innerText].join('\n')],{type:'text/plain'}));a.download='compare.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+}
+document.onvisibilitychange=()=>{if(document.hidden){finish();if(busy==='web')sr?.stop()}}
+window.onpagehide=reset
+if(!Speech)$('statusWeb').textContent='このブラウザでは音声認識が使えません。'
+draw()
+</script></html>
