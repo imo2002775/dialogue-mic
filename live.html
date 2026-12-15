@@ -1,0 +1,184 @@
+<!doctype html><html lang="ja"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>連続文字起こし｜試作 0.21</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:22px 5% 50px;max-width:840px;background:#faf9f5;color:#152239;font:16px/1.7 system-ui}header,label,footer,.bar{display:flex;justify-content:space-between;align-items:center;gap:8px}header{border-bottom:1px solid #ccd0da;padding-bottom:18px;font-size:14px;font-weight:bold}i{display:inline-block;background:#2246eb;border-radius:50% 50% 50% 0;width:19px;height:19px;box-shadow:12px 3px #ff6535;margin-right:18px}b,summary{color:#2243cc}h1{font:600 clamp(29px,5vw,47px) serif;margin:28px 0 12px}p,small{font-size:14px}button,select{font:inherit;padding:9px 14px;border-radius:16px;background:white;border:1px solid #c3cbd8;color:inherit;cursor:pointer}button{font-weight:bold}button:disabled{opacity:.45;cursor:default}#box{background:#142958;color:white;border-radius:20px;padding:20px;margin:16px 0}#box button{color:#132348;border-radius:30px;flex:1}#stop{background:#ffd7bc}#meter{height:14px;margin:16px 0;border-radius:6px;background:#3b5180;overflow:hidden}#level{height:100%;background:#76e2bf;width:0}input{width:22px;height:22px;flex:none}label{margin:10px 0}article,details{background:#eaf0f8;border-radius:16px;padding:14px 18px;margin:12px 0}summary{cursor:pointer;font-weight:bold}audio{width:100%;display:block;margin:6px 0 12px}#time{font-variant-numeric:tabular-nums}h2{font-size:21px}#modes{display:flex;gap:6px;flex-wrap:wrap}#modes button{font-size:15px}button[aria-pressed=true]{background:#2044dc;color:white}#agree{justify-content:flex-start;font-size:14px}footer{margin-top:22px}#notice{overflow-wrap:anywhere}
+</style>
+<header><span><i></i>AIと相互理解の研究</span><b>試作 0.21</b></header>
+<h1>話した言葉を、<b>文字に。</b></h1>
+<p>日本語 ／ 連続集音　数秒分ずつ、端末内のWhisperで文字にします。初回はモデルのダウンロードがあるためWi-Fi推奨です。</p>
+<label>認識モデル<select id=model><option value=tiny>Whisper Tiny</option><option value=base>Whisper Base</option></select></label>
+<label>音量<select id=gain><option>1</option><option>1.5</option><option>2</option><option>3</option><option selected>4</option></select>倍</label>
+<label id=agree><input type=checkbox id=ok>一人で架空の会話を試します。音声と文字はこの画面だけで扱い、PCには送信しません。</label>
+<div id=box><div class=bar><span id=notice role=status>待機中</span><span id=time>00:00:00</span></div>
+<div id=meter><div id=level></div></div><p id=q>処理待ち 0 秒</p>
+<div class=bar><button id=start disabled>開始</button><button id=stop disabled>停止</button></div></div>
+<small id=info>音声処理オフを要求 ／ 非圧縮WAV。画面を開いたまま「集音中」になってから話してください。画面移動で停止します。未反映が60秒を超えると集音を停止します。</small>
+<footer><h2>文字起こし</h2><button id=clear>全消去</button></footer>
+<div id=lines aria-live=polite style="max-height:42vh;overflow:auto;overflow-wrap:anywhere"></div>
+<p>雑音だけでも発言が表示されることがあります。内容は録音と照合してください。停止後も残りを処理します。直近の音声は最大3区間。再生は停止後にできます。次の開始で前の結果を消去します。</p>
+<script>
+const $=id=>document.getElementById(id),notify=t=>$('notice').textContent=t
+let active
+function wav(chunks,n,hz){
+ const a=new ArrayBuffer(44+n*2),v=new DataView(a)
+ function str(i,t){for(const c of t)v.setUint8(i++,c.charCodeAt(0))}
+ str(0,'RIFF');str(8,'WAVEfmt ');str(36,'data')
+ for(const [i,x] of [[4,36+n*2],[16,16],[24,hz],[28,hz*2],[40,n*2]])v.setUint32(i,x,true)
+ for(const [i,x] of [[20,1],[22,1],[32,2],[34,16]])v.setUint16(i,x,true)
+ let i=44
+ for(const chunk of chunks)for(const x of chunk){v.setInt16(i,Math.round(Math.max(-1,Math.min(1,x))*(x<0?32768:32767)),true);i+=2}
+ return new Blob([a],{type:'audio/wav'})
+}
+const processor=`class Capture extends AudioWorkletProcessor{
+ process(inputs){const x=inputs[0][0];if(x)this.port.postMessage(x);return true}
+}registerProcessor('capture',Capture)`
+function engine(){
+ let asr;onmessage=async({data:{k,samples}})=>{
+ try{if(!asr){
+ const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js')
+ env.allowLocalModels=false;env.backends.onnx.wasm.numThreads=1
+ asr=await pipeline('automatic-speech-recognition','Xenova/whisper-'+k,{device:'wasm',dtype:'q8',progress_callback:p=>{if(p.status==='progress')postMessage({loading:p.file.split('/').pop()+' '+Math.round(p.progress||0)+'%'})}})
+ postMessage({ready:true});return}
+ const t=performance.now(),out=await asr(samples,{language:'ja',task:'transcribe'})
+ postMessage({text:out.text,ms:performance.now()-t})
+ }catch(e){postMessage({error:String(e.message).slice(0,160)})}
+ }
+}
+
+function ui(){
+ $('start').disabled=!!active||!$('ok').checked
+ $('stop').disabled=!active||active.ending
+ $('model').disabled=!!active
+}
+function clock(n){return [n/3600,n/60%60,n%60].map(x=>String(Math.floor(x)).padStart(2,'0')).join(':')}
+function release(r){
+ clearInterval(r.tick)
+ if(r.node){r.node.port.onmessage=null;r.node.disconnect()}
+ r.stream?.getTracks().forEach(t=>t.stop())
+ if(r.ctx.state!=='closed')r.ctx.close().catch(()=>{})
+ $('level').style.width='0'
+}
+function exit(r,t){
+ if(active!==r)return
+ active=null;release(r);clearTimeout(r.timer);r.w?.terminate()
+ for(const u of r.urls)URL.revokeObjectURL(u)
+ for(const a of document.querySelectorAll('audio'))a.controls=true
+ notify(t);$('q').textContent='集音停止';ui()
+}
+function clear(){
+ if(active)exit(active,'停止')
+ for(const a of document.querySelectorAll('audio')){a.pause();URL.revokeObjectURL(a.src)}
+ $('lines').replaceChildren();$('time').textContent='00:00:00';$('q').textContent='処理待ち 0 秒';notify('待機中');ui()
+}
+function watch(r,ms){clearTimeout(r.timer);r.timer=setTimeout(()=>exit(r,'処理がタイムアウトしました。未処理分あり'),ms)}
+function report(r){
+ const n=Math.ceil((r.total-r.done)/r.hz)
+ $('q').textContent='未反映 約 '+n+' 秒　／　'+(n>15?'処理が遅れています':r.working?'認識中':'発声を待っています')
+}
+function pump(r){
+ if(active!==r||r.working)return
+ if(!r.queue.length){if(r.ending)exit(r,r.reason||'処理完了');return}
+ r.working=r.queue.shift();watch(r,120000)
+ r.w.postMessage({samples:r.working.samples})
+}
+function cut(r){
+ if(!r.n)return
+ const x=new Float32Array(r.n)
+ let i=0
+ for(const p of r.parts){x.set(p,i);i+=p.length}
+ const from=r.total-r.n
+ r.parts=[];r.n=0;r.quiet=0
+ if(!r.voiced){r.done+=x.length;return}
+ r.voiced=false
+ const el=document.createElement('article'),p=document.createElement('div'),a=document.createElement('audio')
+ a.src=URL.createObjectURL(wav([x],x.length,r.hz));a.style.width='100%'
+ const stamp=document.createElement('b');stamp.textContent=clock(from/r.hz)
+ p.textContent='処理待ち…';el.append(stamp,p,a);$('lines').append(el)
+ const aud=document.querySelectorAll('audio')
+ if(aud.length>3){URL.revokeObjectURL(aud[0].src);aud[0].remove()}
+ $('lines').scrollTop=$('lines').scrollHeight
+ const samples=new Float32Array(Math.max(16000,Math.round(x.length*16000/r.hz)))
+ for(let j=0;j<samples.length;j++){
+ const left=Math.round(j*r.hz/16000),right=Math.min(x.length,Math.round((j+1)*r.hz/16000))
+ if(left>=x.length)break
+ let sum=0;for(let k=left;k<right;k++)sum+=x[k]
+ samples[j]=sum/Math.max(1,right-left)
+ }
+ r.queue.push({samples,p,n:x.length});pump(r)
+}
+function finish(reason){
+ const r=active
+ if(!r||r.ending)return
+ if(!r.running)return exit(r,'開始を中止しました')
+ r.ending=true;r.reason=reason;r.running=false;release(r);notify('残りを認識中…');ui();cut(r);pump(r)
+}
+function feed(r,x){
+ if(!r.running)return
+ r.last=performance.now()
+ const g=Number($('gain').value)
+ let energy=0
+ for(let i=0;i<x.length;i++){
+ const z=x[i]*g,m=Math.abs(z)
+ x[i]=m>.8?Math.sign(z)*(.8+.17*Math.tanh((m-.8)/.17)):z
+ energy+=x[i]*x[i];r.peak=Math.max(r.peak,Math.abs(x[i]))
+ }
+ r.parts.push(x);r.n+=x.length;r.total+=x.length
+ if(energy/x.length>0.000004){r.voiced=true;r.quiet=0}else r.quiet+=x.length
+ if(r.n>=8*r.hz||r.n>=3*r.hz&&r.quiet>.55*r.hz)cut(r)
+ if(r.total-r.done>60*r.hz)finish('処理の遅れで集音停止。残りの処理完了')
+}
+async function listen(r){
+ try{
+ const stream=await navigator.mediaDevices.getUserMedia({audio:{sampleRate:{ideal:48000},echoCancellation:false,autoGainControl:false,noiseSuppression:false}})
+ if(active!==r){stream.getTracks().forEach(t=>t.stop());return}
+ r.stream=stream
+ const tr=stream.getAudioTracks()[0],s=tr.getSettings()
+ const ctx=r.ctx
+ await ctx.audioWorklet.addModule(r.urls[1])
+ if(active!==r)return
+ if(ctx.state!=='running')await ctx.resume()
+ if(active!==r)return
+ r.hz=ctx.sampleRate
+ $('info').textContent='WAV '+r.hz+' Hz ／ 雑音抑制・エコー除去・自動音量の順に '+['noiseSuppression','echoCancellation','autoGainControl'].map(k=>s[k]===undefined?'不明':s[k]?'オン':'オフ').join('・')+'。画面移動または未反映60秒超で集音停止。'
+ const node=r.node=new AudioWorkletNode(ctx,'capture',{channelCount:1,channelCountMode:'explicit'})
+ node.port.onmessage=e=>feed(r,e.data)
+ node.onprocessorerror=()=>{if(active===r)finish('音声処理が中断されました')}
+ tr.onended=node.onprocessorerror
+ ctx.createMediaStreamSource(stream).connect(node);node.connect(ctx.destination)
+ clearTimeout(r.timer);r.running=true;r.last=r.begin=performance.now();notify('● 集音中')
+ r.tick=setInterval(()=>{
+ $('time').textContent=clock((performance.now()-r.begin)/1000)
+ $('level').style.width=Math.max(0,100+35*Math.log10(r.peak||1e-6))+'%'
+ r.peak=0;report(r)
+ if(performance.now()-r.last>4000)finish('マイク入力が途切れました')
+ },200)
+ }catch(e){exit(r,'マイクを確認してください '+e.name)}
+}
+$('start').onclick=()=>{
+ clear()
+ if(!$('ok').checked)return
+ if(!window.AudioContext||!navigator.mediaDevices)return notify('Safariで直接開いてください')
+ const r=active={ctx:new AudioContext(),urls:[],parts:[],queue:[],total:0,done:0,n:0,quiet:0,peak:0}
+ ui();notify('モデルを準備中…');watch(r,300000)
+ try{
+ r.ctx.resume().catch(()=>{})
+ r.urls=['('+engine.toString()+')()',processor].map(s=>URL.createObjectURL(new Blob([s],{type:'text/javascript'})))
+ const w=r.w=new Worker(r.urls[0],{type:'module'})
+ w.onerror=()=>exit(r,'モデル起動失敗。接続を確認してください')
+ w.onmessage=({data:d})=>{
+ if(active!==r)return
+ if(d.error)return exit(r,'認識失敗・未処理分あり '+d.error)
+ if(d.loading){if(!r.running)notify('準備中 '+d.loading.split(' ').pop());return}
+ if(d.ready){notify('マイク準備中…');watch(r,60000);listen(r);return}
+ clearTimeout(r.timer)
+ const item=r.working
+ item.p.textContent=d.text.trim()||'（認識文字なし）'
+ r.done+=item.n;r.working=null;report(r);pump(r)
+ }
+ w.postMessage({k:$('model').value})
+ }catch{exit(r,'起動できません。Safariで開いてください')}
+}
+$('stop').onclick=()=>finish()
+$('clear').onclick=clear;$('ok').onchange=clear
+document.onvisibilitychange=()=>{if(document.hidden)finish('画面移動で停止')}
+window.onpagehide=clear
+</script></html>
