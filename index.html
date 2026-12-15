@@ -11,7 +11,7 @@ button:disabled{opacity:.5}#status{font-weight:bold}#words,#draft{white-space:pr
 #words{max-height:38vh;overflow:auto}input{width:18px;height:18px}
 </style>
 <header><b>●</b> 🟠　AIと相互理解の研究</header>
-<p>試作 0.16　／　<span id="link">単体テスト</span></p>
+<p>試作 0.17　／　<span id="link">単体テスト</span></p>
 <h1>自由に話してみる。</h1>
 <p>議題の設定は不要です。画面を開いたまま使ってください。音声はブラウザの認識サービスに送られる場合があります。このページは録音ファイルを作らず、連携時は確定文を元のタブ経由でGoogleに送信し、ルーム全員と共有します。</p>
 <label><input id="ok" type="checkbox"> 一人で架空の会話だけを試します</label>
@@ -24,7 +24,16 @@ button:disabled{opacity:.5}#status{font-weight:bold}#words,#draft{white-space:pr
 <b>文字起こし　／　日本語</b>
 <div id="words"></div><div id="draft"></div>
 <button id="clear">停止してこの画面を消去</button>
-<script>
+<aside style="background:#ebeffa;padding:14px;border-radius:12px;margin:12px 0">
+<b>直近の補正候補　／　辞書</b><div id="hint">候補があるときに表示します</div>
+<small>下の原文をそのままPCに転送します（連携時のみ）。AIによる整理はPC側で行います。</small></aside><script>
+function candidate_(s){
+ return s.replace(/(意見|提案|案|考え方|方針|計画)(に|には|は)酸性/g,"$1$2賛成")
+ .replace(/とゆう(か|こと|意味|意見|話|のは)/g,"という$1")
+ .replace(/としょしつ/g,"図書室").replace(/はなしあい/g,"話し合い")
+ .replace(/(意見|案)をだしあう/g,"$1を出し合う")
+}
+
 const $=id=>document.getElementById(id),say=t=>$("status").textContent=t
 const Speech=window.SpeechRecognition||window.webkitSpeechRecognition
 const valid=()=>window.top===window&&isSecureContext&&!document.hidden&&$("ok").checked
@@ -78,7 +87,7 @@ function listen(){
  const x=e.results[i],t=x[0].transcript.trim()
  if(!x.isFinal){draft+=t;continue}
  used=i+1
- if(t){if(dest)parentTab.postMessage({nonce,line:t},dest);const w=$("words");w.textContent+=t+"\n";w.scrollTop=w.scrollHeight;count++;n=0;ui()}
+ if(t){const alt=candidate_(t);$("hint").textContent=alt===t?"この発言に候補はありません":"要確認　"+alt;if(dest)parentTab.postMessage({nonce,line:t},dest);const w=$("words");w.textContent+=t+"\n";w.scrollTop=w.scrollHeight;count++;n=0;ui()}
  }
  $("draft").textContent=draft
  }
@@ -94,7 +103,7 @@ function listen(){
 }
 $("start").onclick=()=>{if(valid()&&!busy){busy=true;n=0;ui();listen()}}
 $("halt").onclick=()=>stop("停止中")
-function erase(){count=0;$("words").textContent="";stop("消去しました")}
+function erase(){$("hint").textContent="候補なし";count=0;$("words").textContent="";stop("消去しました")}
 $("clear").onclick=erase
 document.onvisibilitychange=()=>document.hidden?stop("画面移動で停止"):ui()
 window.onpagehide=erase;window.onpageshow=ui;ui()
